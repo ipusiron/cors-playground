@@ -173,3 +173,56 @@ test('dynamic message catalogs have identical keys', () => {
   const { catalog } = require('../js/messages.js');
   assert.deepEqual(Object.keys(catalog.en).sort(), Object.keys(catalog.ja).sort());
 });
+
+test('tabs restore one active panel and support keyboard navigation', () => {
+  const source = read('js/app.js');
+  function node() {
+    return {
+      dataset: {}, attrs: {}, listeners: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener(k, fn) { this.listeners[k] = fn; },
+      classList: { toggle() {} },
+      focus() { focused = this; }
+    };
+  }
+  let focused;
+  const panels = new Map();
+  const tabs = [...read('index.html').matchAll(/data-tab="([^"]+)"/g)].map(([, id]) => {
+    panels.set(id, { ...node(), id });
+    return { ...node(), dataset: { tab: id } };
+  });
+  const list = { ...node(), querySelectorAll: () => tabs };
+  const document = { querySelector: () => list, getElementById: id => panels.get(id) };
+  const start = source.indexOf('(function initTabs()');
+  require('node:vm').runInNewContext(source.slice(start, source.indexOf('})();', start) + 5),
+    { document, pendingSessionState: {activeTab: 'tab-sop'} });
+  const active = () => tabs.filter(btn => btn.tabIndex === 0);
+  assert.deepEqual(active(), [tabs[1]]);
+  const press = key => active()[0].listeners.keydown({key, preventDefault() {}});
+  for (const [key, index] of [['Home', 0], ['ArrowLeft', 3], ['ArrowRight', 0], ['End', 3]]) {
+    press(key);
+    assert.deepEqual(active(), [tabs[index]]);
+    assert.equal(focused, tabs[index]);
+    assert.equal(focused.attrs['aria-selected'], 'true');
+    const shown = [...panels.values()].filter(panel => !panel.hidden);
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0].id, focused.attrs['aria-controls']);
+    assert.equal(shown[0].attrs['aria-labelledby'], focused.id);
+  }
+});
+
+test('disclosure state uses shared topics and preserves only known Japanese-only entries', () => {
+  const source = read('js/app.js');
+  const section = source.slice(source.indexOf('const pairedAccordions'), source.indexOf("document.querySelectorAll('.language-link')"));
+  const targets = file => [...read(file).matchAll(/data-accordion-target="([^"]+)"/g)].map(m => m[1]);
+  const ja = targets('index.html');
+  const en = targets('index.en.html');
+  const stored = [...ja, ...en, 'unknown', 42];
+  const result = require('node:vm').runInNewContext(section +
+    '\n({open: [...openIds], shared: en.map(accordionKey), only: japaneseOnly})', {
+      document: {querySelectorAll: () => []}, pendingSessionState: {openAccordions: stored}, en
+    });
+  assert.deepEqual([...result.open].sort(), ja.sort());
+  assert.deepEqual([...result.shared], ['basics-origin', 'request-types']);
+  assert.deepEqual([...result.only].sort(), ja.filter(id => !result.shared.includes(id)));
+});

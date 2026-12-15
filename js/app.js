@@ -35,36 +35,58 @@ globalThis.CorsPendingSessionState = pendingSessionState;
  * - 拡張性：新しいタブを追加してもコード変更不要
  *
  * @algorithm
- * 1. すべてのタブボタン(.tab-btn)とパネル(.tab-panel)を取得
- * 2. 各ボタンにクリックイベントを設定
- * 3. クリック時：すべてのactive状態をクリア → 選択されたタブのみactive
+ * 1. タブとパネルの対応をアクセシビリティーツリーに反映
+ * 2. クリック、方向キー、言語変更後の復元で同じ選択処理を使用
  *
  * @performance
  * - イベントデリゲーションは不要（現在は4タブ）
  * - 直接バインドの方がシンプルで読みやすい
  */
 (function initTabs(){
-  const tabs = document.querySelectorAll('.tab-btn');
-  const panels = document.querySelectorAll('.tab-panel');
+  const list = document.querySelector('.tabs');
+  const tabs = Array.from(list.querySelectorAll('.tab-btn'));
+  list.setAttribute('role', 'tablist');
+  list.setAttribute('aria-label', 'CORS Playground');
 
-  tabs.forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      // すべてのタブとパネルからactive状態を削除
-      tabs.forEach(b=>b.classList.remove('active'));
-      panels.forEach(p=>p.classList.remove('active'));
+  function selectTab(selected){
+    tabs.forEach((btn)=>{
+      const active = btn === selected;
+      const panel = document.getElementById(btn.dataset.tab);
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+      btn.tabIndex = active ? 0 : -1;
+      panel.classList.toggle('active', active);
+      panel.hidden = !active;
+    });
+  }
 
-      // クリックされたタブをアクティブに
-      btn.classList.add('active');
-
-      // data-tab属性から対応するパネルのIDを取得
-      const id = btn.dataset.tab;
-      document.getElementById(id).classList.add('active');
+  tabs.forEach((btn, index)=>{
+    const panel = document.getElementById(btn.dataset.tab);
+    btn.id = btn.id || btn.dataset.tab + '-button';
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-controls', panel.id);
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', btn.id);
+    panel.tabIndex = 0;
+    btn.addEventListener('click', ()=>selectTab(btn));
+    btn.addEventListener('keydown', (event)=>{
+      if(event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+      let next;
+      switch(event.key){
+        case 'ArrowRight': next = (index + 1) % tabs.length; break;
+        case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = tabs.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      selectTab(tabs[next]);
+      tabs[next].focus();
     });
   });
 
   const restoredTab = pendingSessionState && pendingSessionState.activeTab;
-  const restoredButton = Array.from(tabs).find((button)=>button.dataset.tab === restoredTab);
-  if(restoredButton) restoredButton.click();
+  selectTab(tabs.find((button)=>button.dataset.tab === restoredTab) || tabs[0]);
 })();
 
 // ========================================
@@ -184,10 +206,19 @@ document.querySelectorAll('[data-accordion-target]').forEach((button)=>{
   button.addEventListener('click', ()=>toggleAccordion(button.dataset.accordionTarget, button));
 });
 
+// 両言語の同じ話題に共通の保存名を使い、日本語のみにある項目は往復時に復元する。
+const pairedAccordions = new Map([['en-origin', 'basics-origin'], ['en-cors', 'request-types']]);
+const japaneseOnly = ['basics-dom', 'basics-iframe', 'basics-security', 'cors-about', 'cors-glossary'];
+const accordionKey = id => pairedAccordions.get(id) || id;
+const openIds = new Set();
 if(pendingSessionState && Array.isArray(pendingSessionState.openAccordions)){
-  const openIds = new Set(pendingSessionState.openAccordions.filter((id)=>typeof id === 'string'));
+  const knownIds = new Set([...japaneseOnly, ...pairedAccordions.values()]);
+  for(const id of pendingSessionState.openAccordions){
+    const key = accordionKey(id);
+    if(knownIds.has(key)) openIds.add(key);
+  }
   document.querySelectorAll('[data-accordion-target]').forEach((button)=>{
-    if(openIds.has(button.dataset.accordionTarget) && button.getAttribute('aria-expanded') !== 'true'){
+    if(openIds.has(accordionKey(button.dataset.accordionTarget)) && button.getAttribute('aria-expanded') !== 'true'){
       toggleAccordion(button.dataset.accordionTarget, button);
     }
   });
@@ -198,7 +229,10 @@ document.querySelectorAll('.language-link').forEach((link)=>{
     event.preventDefault();
     const activeTab = document.querySelector('.tab-btn.active');
     const openAccordions = Array.from(document.querySelectorAll('.accordion-card.open [data-accordion-target]'))
-      .map((button)=>button.dataset.accordionTarget);
+      .map((button)=>accordionKey(button.dataset.accordionTarget));
+    if(document.documentElement.lang === 'en'){
+      openAccordions.push(...japaneseOnly.filter((id)=>openIds.has(id)));
+    }
     const scenario = globalThis.CorsSimulatorState
       ? globalThis.CorsSimulatorState.collectScenario()
       : null;
